@@ -234,7 +234,6 @@ void loop()
     if (s >= 0 && !(s & STATUS_ERROR_BIT))
     {
       int16_t z = (int16_t)((zBytes[0] << 8) | zBytes[1]);
-      Serial.println(z);
     }
 
     if (z < lastReading)
@@ -254,5 +253,8 @@ void loop()
 
     lastReading = z;
     measuring = false;
+
+    Serial.print("Z: ");
+    Serial.println(z);
   }
 }
