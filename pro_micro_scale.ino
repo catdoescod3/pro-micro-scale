@@ -20,6 +20,7 @@ const static uint8_t HALL_READ_M  = 0x40;
 #define DIG_FILT   0x01
 #define OSR        0x01
 #define BURST_SEL  0x08
+#define TRIG_INT_SEL  0x01
 
 volatile bool hall_drdy = false;
 
@@ -181,7 +182,7 @@ void setup()
 
     // Configure settings
     int configStatus = 
-    hall_write_register(BURST_SEL << 6 , 0x01)
+    hall_write_register(TRIG_INT_SEL << 15 | BURST_SEL << 6 , 0x01)
     | hall_write_register((DIG_FILT << 2) | OSR, 0x02);
 
     if (configStatus != 0)
@@ -203,7 +204,17 @@ setup_fail:
   }
 }
 
+float calculate_mass(float period)
+{
+
+}
+
 bool measuring = false;
+int16_t lastReading = 0;
+uint32_t lastTimestamp = 0;
+
+int periodSum = 0;
+int periodReadings = 0;
 
 void loop()
 {
@@ -225,8 +236,23 @@ void loop()
       int16_t z = (int16_t)((zBytes[0] << 8) | zBytes[1]);
       Serial.println(z);
     }
+
+    if (z < lastReading)
+    {
+      uint32_t currentMicros = micros();
+      periodSum += currentMicros - lastTimestamp;
+      lastTimestamp = currentMicros;
+      periodReadings++;
+    }
+
+    if (periodReadings == 100)
+    {
+      double periodAverage = periodSum / 100.0;
+      Serial.print("Period: ");
+      Serial.println(periodAverage);
+    }
+
+    lastReading = z;
     measuring = false;
   }
-
-  delay(50);
 }
