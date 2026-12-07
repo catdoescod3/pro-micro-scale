@@ -1,21 +1,7 @@
 #include <Wire.h>
+#include "hall_sensor.h"
 
 const static int HALL_INTERRUPT_PIN =  7;
-
-const static uint8_t HALL_BURST   = 0x10;
-const static uint8_t HALL_SINGLE  = 0x30;
-const static uint8_t HALL_ADDR    = 0x0C;
-const static uint8_t HALL_RESET   = 0xF0;
-const static uint8_t HALL_EXIT    = 0x80;
-const static uint8_t HALL_WRITE_R = 0x60;
-const static uint8_t HALL_READ_R  = 0x50;
-const static uint8_t HALL_READ_M  = 0x40;
-
-#define STATUS_RT_BIT    (1U << 2)
-#define STATUS_ERROR_BIT (1U << 4)
-#define STATUS_BURST_BIT (1U << 7)
-
-#define MEASUREMENT_BIT_Z (1U << 3)
 
 #define DIG_FILT   0x01
 #define OSR        0x01
@@ -36,98 +22,9 @@ void hall_drdy_isr() { hall_drdy = true; }
  *
  */
 
-int hall_command(
-    const uint8_t* bytes, size_t bytesLength, 
-    uint8_t* data = nullptr, int dataLength = 0)
-{
-  int status = -1;
-
-  if (dataLength > 0 && data == nullptr)
-  {
-    return status;
-  }
-
-  Wire.beginTransmission(HALL_ADDR);
-  Wire.write(bytes, bytesLength);
-
-  if (Wire.endTransmission() == 0)
-  {
-    if (Wire.requestFrom(HALL_ADDR, dataLength + 1) != dataLength + 1)
-    {
-      return status;
-    }
-
-    status = Wire.read();
-
-    for (int i = 0; i < dataLength; i++)
-    {
-      data[i] = Wire.read();
-    }
-  }
-
-  return status;
-}
-
-/*
-int hall_read_register(uint16_t* data, uint8_t address)
-{
-  int status = -1;
-
-  if (data == nullptr)
-  {
-    return status;
-  }
-
-  uint8_t commandBytes[2] = {};
-  commandBytes[0] = HALL_READ_R;
-  commandBytes[1] = address << 2;
-
-  uint8_t readBytes[2] = {};
-  status = hall_command(commandBytes, sizeof(commandBytes), readBytes, sizeof(readBytes));
-  if (status < 0)
-  {
-    Serial.println("CMD(READ_REGISTER) I2C Failure");
-    return status;
-  }
-  
-  if (status & STATUS_ERROR_BIT)
-  {
-    Serial.print("CMD(READ_REGISTER) Failed @ 0x");
-    Serial.println(status, HEX);
-    return status;
-  }
-
-  *data = ((uint16_t) readBytes[0] << 8 | (uint16_t) readBytes[1]);
-  return status;
-}
-*/
-
-int hall_write_register(uint16_t data, uint8_t address)
-{
-  uint8_t commandBytes[4] = {};
-
-  commandBytes[0] = HALL_WRITE_R;
-  commandBytes[1] = data >> 8;   // high 8 bits
-  commandBytes[2] = data & 0xFF; // low 8 bits
-  commandBytes[3] = address << 2;
-
-  int status = hall_command(commandBytes, sizeof(commandBytes));
-  if (status < 0)
-  {
-    Serial.println("CMD(WRITE_REGISTER) I2C Failure");
-  }
-  else if (status & STATUS_ERROR_BIT)
-  {
-    Serial.print("CMD(WRITE_REGISTER) Failed @ 0x");
-    Serial.println(status, HEX);
-  }
-
-  return status;
-}
-
 bool hall_reset()
 {
-  if (hall_command(&HALL_EXIT, 1) < 0)
+  if (hall_send_command(HALL_EXIT) < 0)
   {
     Serial.println("CMD(EXIT) I2C Failure");
     return false;
@@ -135,7 +32,7 @@ bool hall_reset()
 
   delay(1);
 
-  int resetStatus = hall_command(&HALL_RESET, 1);
+  int resetStatus = hall_send_command(HALL_RESET);
   if (resetStatus < 0)
   {
     Serial.println("CMD(RESET) I2C Failure");
@@ -153,27 +50,11 @@ bool hall_reset()
 }
 
 
-int hall_set_measurement_mode(uint8_t modeCommand, uint8_t modeAxis)
-{
-    uint8_t startMeasurement = modeCommand | modeAxis;
-    int status = hall_command(&startMeasurement, 1);
-    if (status < 0)
-    {
-      Serial.println("CMD(START_MEASUREMENT) I2C Failure");
-    }
-    else if (status & STATUS_ERROR_BIT)
-    {
-      Serial.println(status, HEX);
-      Serial.println("CMD(START_MEASUREMENT) Failure");
-    }
-
-    return status;
-}
-
 void setup() 
 {
   Serial.begin(9600);
   Wire.begin();
+
   while (!Serial);
 
   if (hall_reset())
@@ -204,57 +85,13 @@ setup_fail:
   }
 }
 
-float calculate_mass(float period)
-{
-
-}
-
-bool measuring = false;
-int16_t lastReading = 0;
-uint32_t lastTimestamp = 0;
-
-int periodSum = 0;
-int periodReadings = 0;
-
 void loop()
 {
-  if (!measuring)
-  {
-    uint8_t cmd = HALL_SINGLE | MEASUREMENT_BIT_Z;
-    int s = hall_command(&cmd, 1);
-    if (s >= 0 && !(s & STATUS_ERROR_BIT)) measuring = true;
-  }
+  int s = hall_send_command(HALL_SINGLE | AXIS_BITS(Z, 0, 0, 0));
 
-  if (hall_drdy)
-  {
-    hall_drdy = false;              // clear before reading so a new edge isn't lost
-    uint8_t zBytes[2] = {};
-    uint8_t rm = HALL_READ_M | MEASUREMENT_BIT_Z;
-    int s = hall_command(&rm, 1, zBytes, sizeof(zBytes));
-    if (s >= 0 && !(s & STATUS_ERROR_BIT))
-    {
-      int16_t z = (int16_t)((zBytes[0] << 8) | zBytes[1]);
-    }
+  delay(100);
 
-    if (z < lastReading)
-    {
-      uint32_t currentMicros = micros();
-      periodSum += currentMicros - lastTimestamp;
-      lastTimestamp = currentMicros;
-      periodReadings++;
-    }
-
-    if (periodReadings == 100)
-    {
-      double periodAverage = periodSum / 100.0;
-      Serial.print("Period: ");
-      Serial.println(periodAverage);
-    }
-
-    lastReading = z;
-    measuring = false;
-
-    Serial.print("Z: ");
-    Serial.println(z);
-  }
+  uint16_t readings[4] = {};
+  hall_read_measurement(readings, AXIS_BITS(Z, 0, 0, 0));
+  uint16_t z = readings[0];
 }
