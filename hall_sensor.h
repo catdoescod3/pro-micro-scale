@@ -14,13 +14,10 @@
 #define STATUS_ERROR_BIT (1U << 4)
 #define STATUS_BURST_BIT (1U << 7)
 
-#define Z 1U
-#define Y 1U
-#define X 1U
-#define T 1U
-
-#define AXIS_BITS(Z, Y, X, T) \
-((uint8_t)((Z << 3) | (Y << 2) | (X << 1) | (T)))
+#define HALL_Z (1U << 3)
+#define HALL_Y (1U << 2)
+#define HALL_X (1U << 1)
+#define HALL_T (1U)
 
 #include <stddef.h>
 #include <stdint.h>

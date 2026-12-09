@@ -9,7 +9,7 @@ int hall_send_command(uint8_t command)
 
 int hall_send_command(
     uint8_t* bytes, size_t bytesLength, 
-    uint8_t* data = nullptr, size_t dataLength = 0)
+    uint8_t* data, size_t dataLength)
 {
   int status = -1;
 
@@ -39,24 +39,30 @@ int hall_send_command(
   return status;
 }
 
-int hall_read_measurement(uint16_t* axisData, uint8_t zxyt)
+int hall_read_measurement(uint16_t* axisData, uint8_t zyxt)
 {
-    // Array for bytes of XYZT
+    int axisSum = 0;
+    for (int i = 0; i < 4; i++)
+    {
+        axisSum += (zyxt >> i) & 0x01;
+    }
+
+    // Array for bytes of TXYZ
     uint8_t readings[sizeof(uint16_t) * 4] = {};
-    uint8_t readCommand = HALL_READ_M | zxyt;
-    int status = hall_send_command(&readCommand, 1, readings, sizeof(readings));
+    uint8_t readCommand = HALL_READ_M | zyxt;
+    int status = hall_send_command(&readCommand, 1, readings, axisSum * sizeof(uint16_t));
     
     // Reorganize the Big Endian bytes back into axisData in form of ZYXT
     // instead of TXYZ
-
-    // T[0:1] X[2:3] Y[4:5] Z[7:8]
+    
+    // T[0:1] X[2:3] Y[4:5] Z[6:7]
     if (status >= 0 && !(status &(STATUS_ERROR_BIT)))
     {
-        for (int i = 0; i < 4; i++)
+        for (int i = 0; i < axisSum; i++)
         {
-            axisData[i] = 
-                (uint16_t)(readings[sizeof(readings) - (i * 2) - 2] << 8 
-              | readings[sizeof(readings) - (i * 2) - 1]);
+            uint8_t high = readings[axisSum * sizeof(uint16_t) - (i * 2) - 2];
+            uint8_t low =  readings[axisSum * sizeof(uint16_t) - (i * 2) - 1];
+            axisData[i] = high << 8 | low;
         }
     }
 

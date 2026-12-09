@@ -13,15 +13,6 @@ volatile bool hall_drdy = false;
 // Inerrupt handler for when hall conversion is ready
 void hall_drdy_isr() { hall_drdy = true; }
 
-/*
- * (bytes) Outgoing command bytes
- * (bytesLength) Length of bytes[]
- *
- * (data) Incoming bytes
- * (dataLength) Length of data
- *
- */
-
 bool hall_reset()
 {
   if (hall_send_command(HALL_EXIT) < 0)
@@ -52,10 +43,8 @@ bool hall_reset()
 
 void setup() 
 {
-  Serial.begin(9600);
   Wire.begin();
-
-  while (!Serial);
+  Serial.begin(115200);
 
   if (hall_reset())
   {
@@ -66,7 +55,7 @@ void setup()
     hall_write_register(TRIG_INT_SEL << 15 | BURST_SEL << 6 , 0x01)
     | hall_write_register((DIG_FILT << 2) | OSR, 0x02);
 
-    if (configStatus != 0)
+    if (configStatus & STATUS_ERROR_BIT)
     {
       goto setup_fail;  
     }
@@ -81,17 +70,20 @@ void setup()
   {
 setup_fail:
     Serial.println("Setup failed. Please reset.");
-    return;
+    while (true);
   }
 }
 
 void loop()
 {
-  int s = hall_send_command(HALL_SINGLE | AXIS_BITS(Z, 0, 0, 0));
+  int s = hall_send_command(HALL_SINGLE | HALL_Z);
 
-  delay(100);
+  delay(200);
 
   uint16_t readings[4] = {};
-  hall_read_measurement(readings, AXIS_BITS(Z, 0, 0, 0));
+  int rs = hall_read_measurement(readings, HALL_Z);
   uint16_t z = readings[0];
+  
+  //Serial.print("Z "); 
+  Serial.println((int16_t)z);
 }
