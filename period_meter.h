@@ -1,78 +1,125 @@
-#ifndef H_PERIOD_METER
-#define H_PERIOD_METER
-
+#pragma once
 #include <stdint.h>
 
-// Feed it timestamped samples of an oscillating signal. It finds the upward
-// crossings of the signal's midpoint (tracked from its min and max),
-// interpolates between samples for sub-sample timing, and reports the
-// period averaged over the last N cycles.
+// Measures the period of an oscillating signal from timestamped samples.
+//
+// How it works:
+//   1. It tracks the highest and lowest values seen so far and treats the
+//      midpoint between them as the "centre line" of the oscillation.
+//   2. Each time the signal rises through the centre line, that moment is
+//      recorded. The centre line is used instead of the peaks because the
+//      signal moves fastest there, so the timing is sharpest. Peaks are flat
+//      and noisy.
+//   3. The time between two rising crossings is one period. To reduce noise it
+//      averages over the last several cycles:
+//          period = (newest crossing - oldest crossing) / number of cycles
+//   4. Each crossing time is interpolated between the two samples on either
+//      side of the centre line, so it is more precise than the sample spacing.
 class PeriodMeter {
 public:
-    static const uint8_t MAX_CYCLES = 16;
+    enum : uint8_t { MAX_CYCLES = 16 };         // most cycles that can be averaged
 
-    // minSwing: peak-to-peak counts below which nothing is considered moving
-    PeriodMeter(int16_t minSwing = 400, uint8_t avgCycles = 8)
-        : minSwing_(minSwing),
-          avgCycles_(avgCycles > MAX_CYCLES ? MAX_CYCLES : avgCycles) {}
+    // minimumSwingCounts: peak-to-peak size (in sensor counts) below which the
+    //                     signal counts as "not oscillating"
+    // cyclesWanted:       how many cycles to average over (up to MAX_CYCLES)
+    PeriodMeter(int16_t minimumSwingCounts = 400, uint8_t cyclesWanted = 8)
+        : minimumSwing(minimumSwingCounts),
+          cyclesToAverage(cyclesWanted > MAX_CYCLES ? MAX_CYCLES : cyclesWanted) {}
 
-    // Returns true when a new averaged period is available.
-    bool update(int16_t z, uint32_t tUs)
+    // Feed in one sample. Returns true when a new averaged period is available.
+    bool addSample(int16_t value, uint32_t timeUs)
     {
-        float f = z;
-        if (!seen_) { hi_ = lo_ = prevZ_ = f; prevT_ = tUs; seen_ = true; return false; }
+        float sample = value;
 
-        if (f > hi_) hi_ = f;
-        if (f < lo_) lo_ = f;
-        float mid   = 0.5f * (hi_ + lo_);
-        float swing = hi_ - lo_;
-        float dt = (uint32_t)(tUs - prevT_) * 1e-6f;
-        float k  = dt * 0.2f;                 // ~5 s shrink time constant at any sample rate
-        if (k > 0.5f) k = 0.5f;
-        hi_ -= (hi_ - mid) * k;               // slow shrink so damping is tracked
-        lo_ += (mid - lo_) * k;
+        if (!hasFirstSample)
+        {
+            highestValue = lowestValue = previousValue = sample;
+            previousTimeUs = timeUs;
+            hasFirstSample = true;
+            return false;
+        }
 
-        bool fired = false;
-        if (swing < minSwing_) {              // nothing moving: reset
-            armed_ = false;
-            n_ = 0;
-        } else {
-            if (f < mid - 0.15f * swing) armed_ = true;      // dipped below: ready for a crossing
-            if (armed_ && prevZ_ < mid && f >= mid) {
-                float frac = (mid - prevZ_) / (f - prevZ_);
-                uint32_t cross = prevT_ + (uint32_t)(frac * (float)(uint32_t)(tUs - prevT_));
-                armed_ = false;
-                push(cross);
-                fired = (n_ >= 2);
+        // Update the highest and lowest values seen, and the centre line between them.
+        if (sample > highestValue) highestValue = sample;
+        if (sample < lowestValue)  lowestValue  = sample;
+        float centreLine = 0.5f * (highestValue + lowestValue);
+        float swing      = highestValue - lowestValue;
+
+        // Let the highest and lowest values slowly drift back toward the centre
+        // (time constant about 5 s) so the centre line follows a decaying
+        // oscillation. Based on elapsed time, so it works at any sample rate.
+        float secondsSinceLastSample = (uint32_t)(timeUs - previousTimeUs) * 1e-6f;
+        float shrinkFraction = secondsSinceLastSample * 0.2f;
+        if (shrinkFraction > 0.5f) shrinkFraction = 0.5f;
+        highestValue -= (highestValue - centreLine) * shrinkFraction;
+        lowestValue  += (centreLine - lowestValue)  * shrinkFraction;
+
+        bool newPeriodAvailable = false;
+
+        if (swing < minimumSwing)
+        {
+            // Nothing is moving: forget the crossings collected so far.
+            belowCentreLine = false;
+            crossingCount = 0;
+        }
+        else
+        {
+            // Note when the signal has dipped well below the centre line. Requiring
+            // this before counting a rising crossing stops noise wobbling around
+            // the centre line from being counted twice.
+            if (sample < centreLine - 0.15f * swing) belowCentreLine = true;
+
+            bool risingThroughCentre = previousValue < centreLine && sample >= centreLine;
+            if (belowCentreLine && risingThroughCentre)
+            {
+                // Estimate when the line was crossed by interpolating between
+                // the previous sample and this one.
+                float fractionOfInterval = (centreLine - previousValue) / (sample - previousValue);
+                uint32_t intervalUs = timeUs - previousTimeUs;
+                uint32_t crossingTimeUs = previousTimeUs + (uint32_t)(fractionOfInterval * (float)intervalUs);
+
+                belowCentreLine = false;
+                storeCrossing(crossingTimeUs);
+                newPeriodAvailable = (crossingCount >= 2);
             }
         }
-        prevZ_ = f;
-        prevT_ = tUs;
-        return fired;
+
+        previousValue  = sample;
+        previousTimeUs = timeUs;
+        return newPeriodAvailable;
     }
 
-    float   periodSec() const { return period_; }
-    uint8_t cycles()    const { return n_ ? n_ - 1 : 0; }
+    float   periodSeconds() const { return latestPeriodSeconds; }
+    uint8_t cyclesTimed()   const { return crossingCount ? crossingCount - 1 : 0; }
 
 private:
-    void push(uint32_t c)
+    void storeCrossing(uint32_t crossingTimeUs)
     {
-        if (n_ == avgCycles_ + 1) {           // full: drop the oldest crossing
-            for (uint8_t i = 1; i < n_; i++) cross_[i - 1] = cross_[i];
-            n_--;
+        if (crossingCount == cyclesToAverage + 1)       // buffer full: drop the oldest crossing
+        {
+            for (uint8_t i = 1; i < crossingCount; i++) crossingTimesUs[i - 1] = crossingTimesUs[i];
+            crossingCount--;
         }
-        cross_[n_++] = c;
-        if (n_ >= 2)
-            period_ = (uint32_t)(cross_[n_ - 1] - cross_[0]) / 1e6f / (n_ - 1);
+        crossingTimesUs[crossingCount++] = crossingTimeUs;
+
+        if (crossingCount >= 2)
+        {
+            uint32_t spanUs = crossingTimesUs[crossingCount - 1] - crossingTimesUs[0];
+            latestPeriodSeconds = spanUs / 1e6f / (crossingCount - 1);
+        }
     }
 
-    int16_t  minSwing_;
-    uint8_t  avgCycles_;
-    uint32_t cross_[MAX_CYCLES + 1] = {};
-    uint8_t  n_ = 0;
-    float    period_ = 0, hi_ = 0, lo_ = 0, prevZ_ = 0;
-    uint32_t prevT_ = 0;
-    bool     armed_ = false, seen_ = false;
-};
+    int16_t  minimumSwing;
+    uint8_t  cyclesToAverage;
 
-#endif
+    uint32_t crossingTimesUs[MAX_CYCLES + 1] = {};      // times of the most recent rising crossings
+    uint8_t  crossingCount = 0;
+    float    latestPeriodSeconds = 0;
+
+    float    highestValue = 0;                          // extremes seen, drifting back toward the centre
+    float    lowestValue = 0;
+    float    previousValue = 0;
+    uint32_t previousTimeUs = 0;
+    bool     belowCentreLine = false;
+    bool     hasFirstSample = false;
+};

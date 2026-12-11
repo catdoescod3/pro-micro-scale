@@ -1,5 +1,4 @@
-#ifndef H_HALL_SENSOR
-#define H_HALL_SENSOR
+#pragma once
 
 #define HALL_BURST    0x10
 #define HALL_SINGLE   0x30
@@ -29,5 +28,3 @@ int hall_send_command(
 int hall_write_register(uint16_t data, uint8_t address);
 int hall_read_register(uint16_t* data, uint8_t address);
 int hall_read_measurement(uint16_t* axisData, uint8_t zxyt);
-
-#endif
