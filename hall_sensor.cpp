@@ -1,6 +1,5 @@
-#include "hall_sensor.h"
-
 #include <Wire.h>
+#include "hall_sensor.h"
 
 int hall_send_command(uint8_t command)
 {
@@ -21,7 +20,7 @@ int hall_send_command(
   Wire.beginTransmission(HALL_ADDR);
   Wire.write(bytes, bytesLength);
 
-  if (Wire.endTransmission() == 0)
+  if (Wire.endTransmission(false) == 0)
   {
     if (Wire.requestFrom(HALL_ADDR, dataLength + 1) != dataLength + 1)
     {
